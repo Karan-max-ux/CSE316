@@ -1,0 +1,64 @@
+# Implementation Plan: Distributed File System in C
+
+This plan outlines the architecture and implementation strategy for building a Distributed File System (DFS) in C, focusing on data availability, integrity, and fault tolerance.
+
+## Overview
+The system will follow a Master-Slave architecture similar to HDFS, consisting of a Coordinator (Master), Data Nodes (Slaves), and a Client.
+
+- **Coordinator**: Manages the file system namespace and metadata (file-to-chunk mappings) and monitors Data Node health.
+- **Data Nodes**: Store the actual file chunks, periodically send heartbeats to the Coordinator, and verify data integrity.
+- **Client**: Connects to the Coordinator for metadata operations and directly to Data Nodes for file chunk transfers.
+
+## Architecture & Protocols
+
+### 1. Communication
+- **Protocol**: TCP/IP sockets for reliable communication. Since this is a Windows environment, we will use Winsock2.
+- **Message Format**: Custom binary protocol with a fixed-size header (containing message type and payload length) followed by the payload.
+
+### 2. Fault Tolerance & Availability (Node Failures)
+- **Heartbeats**: Data Nodes send periodic heartbeat messages to the Coordinator.
+- **Failure Detection**: If the Coordinator misses heartbeats from a node for a specific timeout duration, it marks the node as dead.
+- **Replication**: Files are split into fixed-size chunks (e.g., 64KB or 1MB) and replicated across multiple Data Nodes (default replication factor: 2 or 3).
+- **Re-replication**: When a Data Node dies, the Coordinator identifies under-replicated chunks and commands surviving Data Nodes to replicate those chunks to other active nodes.
+
+### 3. Data Integrity
+- **Checksums**: Each chunk will have a calculated checksum (e.g., CRC32 or simple XOR/Fletcher sum) stored alongside it.
+- **Verification**: Data Nodes verify the checksum on read operations. If corruption is detected, the Data Node reports it, and the Coordinator uses a replica from another node to heal the corrupted chunk.
+
+## Proposed Components
+
+### 1. Common Library (`common.h`, `common.c`, `network.h`, `network.c`)
+- Socket creation, binding, connecting, and listening wrappers (Winsock2 compatible).
+- Message serialization/deserialization.
+- Checksum calculation functions.
+
+### 2. Coordinator (`coordinator.c`)
+- In-memory data structures:
+  - List of active Data Nodes and their last heartbeat timestamp.
+  - File namespace (mapping filename to a list of chunk IDs).
+  - Chunk mapping (mapping chunk IDs to a list of Data Nodes holding them).
+- Thread for handling incoming connections (metadata requests from clients, heartbeats from Data Nodes).
+- Thread for monitoring Data Node timeouts and orchestrating re-replication.
+
+### 3. Data Node (`datanode.c`)
+- Local storage management (saving chunks as local files in a designated directory).
+- Background thread for sending heartbeats to the Coordinator.
+- Thread pool/listener for handling chunk read/write requests from Clients and replication requests from the Coordinator.
+
+### 4. Client (`client.c`)
+- Command-line interface for users:
+  - `upload <local_file> <dfs_filename>`
+  - `download <dfs_filename> <local_file>`
+  - `list` (shows available files)
+- Logic to chunk files, get Data Node locations from the Coordinator, and stream data to/from Data Nodes.
+
+## User Review Required
+> [!IMPORTANT]
+> Please review the proposed architecture. Let me know if you have specific requirements for the **Replication Factor**, **Chunk Size**, or **Checksum Algorithm** (e.g., simple sum, CRC32).
+
+## Verification Plan
+1. **Compilation**: Verify the C code compiles successfully on Windows using MinGW GCC.
+2. **Local Cluster Setup**: Run 1 Coordinator and 3 Data Nodes on localhost using different ports.
+3. **Basic Operations**: Upload a file from the client, list files, and download it back. Verify the downloaded file matches the original.
+4. **Fault Tolerance Test**: Kill one Data Node process. Verify that the Coordinator detects the failure and re-replicates the lost chunks to remaining nodes.
+5. **Data Integrity Test**: Manually modify a chunk file on a Data Node to simulate corruption and verify the system detects the checksum mismatch and recovers from a replica.
